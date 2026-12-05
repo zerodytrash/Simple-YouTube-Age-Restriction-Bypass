@@ -5,7 +5,7 @@ import * as nextUnlocker from './components/unlocker/next.js';
 import * as playerUnlocker from './components/unlocker/player.js';
 import * as config from './config.js';
 import * as logger from './logger.js';
-import { createDeepCopy, GOOGLE_AUTH_HEADER_NAMES } from './utils.js';
+import { createDeepCopy, GOOGLE_AUTH_HEADER_NAMES, nativeJSONParse, setCapturedPoToken } from './utils.js';
 
 /**
  * And here we deal with YouTube's crappy initial data (present in page source) and the problems that occur when intercepting that data.
@@ -27,35 +27,70 @@ interceptObjectProperty('playerResponse', (obj, playerResponse) => {
     return processYtData(playerResponse) ? createDeepCopy(playerResponse) : playerResponse;
 });
 
+// Intercept top-level ytInitialPlayerResponse on initial page load
+interceptObjectProperty('ytInitialPlayerResponse', (obj, playerResponse) => {
+    if (obj === window && playerResponse) {
+        return processYtData(playerResponse) ? createDeepCopy(playerResponse) : playerResponse;
+    }
+    return playerResponse;
+});
+
 // The global `ytInitialData` variable can be modified on the fly.
 // It contains search results, sidebar data and meta information
 // Not really important but fixes https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass/issues/127
 window.addEventListener('DOMContentLoaded', () => {
+    if (window.ytInitialPlayerResponse) {
+        processYtData(window.ytInitialPlayerResponse);
+    }
     if (window.ytInitialData) {
         processYtData(window.ytInitialData);
     }
 });
 
 JSON.parse = new Proxy(JSON.parse, {
-    construct(target, args) {
-        const data = Reflect.construct(target, args);
+    apply(target, thisArg, args) {
+        const data = Reflect.apply(target, thisArg, args);
         processYtData(data);
         return data;
     },
 });
 
+Response.prototype.json = new Proxy(Response.prototype.json, {
+    apply(target, thisArg, args) {
+        return Reflect.apply(target, thisArg, args).then((data) => {
+            processYtData(data);
+            return data;
+        });
+    },
+});
+
 XMLHttpRequest.prototype.open = new Proxy(XMLHttpRequest.prototype.open, {
-    construct(target, args) {
+    apply(target, thisArg, args) {
         const [method, url] = args;
         try {
-            if (typeof url === 'string' && url.indexOf('https://') !== -1) {
-                handleXhrOpen(method, url, this);
+            if (typeof url === 'string') {
+                handleXhrOpen(method, url, thisArg);
             }
         } catch (err) {
             logger.error(err, `Failed to intercept XMLHttpRequest.open()`);
         }
 
-        return Reflect.construct(target, args);
+        return Reflect.apply(target, thisArg, args);
+    },
+});
+
+window.fetch = new Proxy(window.fetch, {
+    apply(target, thisArg, args) {
+        const [resource, options] = args;
+        try {
+            if (typeof resource === 'string' && options) {
+                handleFetchRequest(resource, options);
+            }
+        } catch (err) {
+            logger.error(err, `Failed to intercept fetch()`);
+        }
+
+        return Reflect.apply(target, thisArg, args);
     },
 });
 
@@ -63,7 +98,7 @@ Request = new Proxy(Request, {
     construct(target, args) {
         const [url, options] = args;
         try {
-            if (typeof url === 'string' && url.indexOf('https://') !== -1) {
+            if (typeof url === 'string' && options) {
                 handleFetchRequest(url, options);
             }
         } catch (err) {
@@ -156,7 +191,7 @@ function attachGenericInterceptor(obj, prop, onCall) {
  * - Add "content check ok" flags to request bodys
  */
 function handleXhrOpen(method, url, xhr) {
-    const url_obj = new URL(url);
+    const url_obj = new URL(url, location.origin);
 
     if (url_obj.pathname.startsWith('/youtubei/')) {
         // Store auth headers in storage for further usage.
@@ -167,11 +202,10 @@ function handleXhrOpen(method, url, xhr) {
         });
     }
 
-    if (config.SKIP_CONTENT_WARNINGS && method === 'POST' && ['/youtubei/v1/player', '/youtubei/v1/next'].includes(url_obj.pathname)) {
-        // Add content check flags to player and next request (this will skip content warnings)
+    if (method === 'POST' && ['/youtubei/v1/player', '/youtubei/v1/next'].includes(url_obj.pathname)) {
         attachGenericInterceptor(xhr, 'send', (args) => {
             if (typeof args[0] === 'string') {
-                args[0] = setContentCheckOk(args[0]);
+                args[0] = processPlayerRequestBody(args[0]);
             }
         });
     }
@@ -184,31 +218,41 @@ function handleXhrOpen(method, url, xhr) {
  * - Add "content check ok" flags to request bodys
  */
 function handleFetchRequest(url, requestOptions) {
-    const url_obj = new URL(url);
+    const url_obj = new URL(url, location.origin);
 
     if (url_obj.pathname.startsWith('/youtubei/') && requestOptions.headers) {
         // Store auth headers in authStorage for further usage.
-        for (const key in requestOptions.headers) {
-            if (GOOGLE_AUTH_HEADER_NAMES.includes(key)) {
-                localStorage.setItem('SYARB_' + key, JSON.stringify(requestOptions.headers[key]));
+        const headers = requestOptions.headers;
+        if (headers instanceof Headers) {
+            for (const key of GOOGLE_AUTH_HEADER_NAMES) {
+                const value = headers.get(key);
+                if (value) localStorage.setItem('SYARB_' + key, JSON.stringify(value));
+            }
+        } else {
+            for (const key in headers) {
+                if (GOOGLE_AUTH_HEADER_NAMES.includes(key)) {
+                    localStorage.setItem('SYARB_' + key, JSON.stringify(headers[key]));
+                }
             }
         }
     }
 
-    if (config.SKIP_CONTENT_WARNINGS && ['/youtubei/v1/player', '/youtubei/v1/next'].includes(url_obj.pathname)) {
-        // Add content check flags to player and next request (this will skip content warnings)
-        requestOptions.body = setContentCheckOk(requestOptions.body);
+    if (['/youtubei/v1/player', '/youtubei/v1/next'].includes(url_obj.pathname) && typeof requestOptions.body === 'string') {
+        requestOptions.body = processPlayerRequestBody(requestOptions.body);
     }
 }
 
 /**
- * Adds `contentCheckOk` and `racyCheckOk` to the given json data (if the data contains a video id)
+ * Captures PO token if present and adds `contentCheckOk` and `racyCheckOk` when enabled.
  * @returns {string} The modified json
  */
-function setContentCheckOk(bodyJson) {
+function processPlayerRequestBody(bodyJson) {
     try {
-        const parsedBody = JSON.parse(bodyJson);
-        if (parsedBody.videoId) {
+        const parsedBody = nativeJSONParse(bodyJson);
+        if (parsedBody.serviceIntegrityDimensions?.poToken) {
+            setCapturedPoToken(parsedBody.serviceIntegrityDimensions.poToken);
+        }
+        if (config.SKIP_CONTENT_WARNINGS && parsedBody.videoId) {
             parsedBody.contentCheckOk = true;
             parsedBody.racyCheckOk = true;
             return JSON.stringify(parsedBody);
