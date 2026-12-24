@@ -8,7 +8,7 @@ let cachedNextResponse = {};
 export function unlockResponse(ytData) {
     const response = ytData.response ?? ytData;
 
-    const videoId = response.currentVideoEndpoint.watchEndpoint.videoId;
+    const videoId = response.currentVideoEndpoint?.watchEndpoint?.videoId;
 
     if (!videoId) {
         throw new Error(`Missing videoId in nextResponse`);
@@ -22,7 +22,7 @@ export function unlockResponse(ytData) {
     const unlockedNextResponse = getUnlockedNextResponse(videoId);
 
     // check if the sidebar of the unlocked response is still empty
-    if (isWatchNextSidebarEmpty(unlockedNextResponse)) {
+    if (!unlockedNextResponse || isWatchNextSidebarEmpty(unlockedNextResponse)) {
         throw new Error(`Sidebar Unlock Failed`);
     }
 
@@ -63,18 +63,19 @@ function mergeNextResponse(originalNextResponse, unlockedNextResponse) {
         originalNextResponse.contents.twoColumnWatchNextResults.secondaryResults = unlockedNextResponse.contents.twoColumnWatchNextResults.secondaryResults;
 
         // Transfer video description to original response
-        const originalVideoSecondaryInfoRenderer = originalNextResponse.contents.twoColumnWatchNextResults.results.results.contents.find(
+        const originalVideoSecondaryInfoRenderer = originalNextResponse.contents?.twoColumnWatchNextResults?.results?.results?.contents?.find(
             (x) => x.videoSecondaryInfoRenderer,
-        ).videoSecondaryInfoRenderer;
-        const unlockedVideoSecondaryInfoRenderer = unlockedNextResponse.contents.twoColumnWatchNextResults.results.results.contents.find(
+        )?.videoSecondaryInfoRenderer;
+        const unlockedVideoSecondaryInfoRenderer = unlockedNextResponse.contents?.twoColumnWatchNextResults?.results?.results?.contents?.find(
             (x) => x.videoSecondaryInfoRenderer,
-        ).videoSecondaryInfoRenderer;
+        )?.videoSecondaryInfoRenderer;
 
-        // TODO: Throw if description not found?
-        if (unlockedVideoSecondaryInfoRenderer.description) {
-            originalVideoSecondaryInfoRenderer.description = unlockedVideoSecondaryInfoRenderer.description;
-        } else if (unlockedVideoSecondaryInfoRenderer.attributedDescription) {
-            originalVideoSecondaryInfoRenderer.attributedDescription = unlockedVideoSecondaryInfoRenderer.attributedDescription;
+        if (originalVideoSecondaryInfoRenderer && unlockedVideoSecondaryInfoRenderer) {
+            if (unlockedVideoSecondaryInfoRenderer.description) {
+                originalVideoSecondaryInfoRenderer.description = unlockedVideoSecondaryInfoRenderer.description;
+            } else if (unlockedVideoSecondaryInfoRenderer.attributedDescription) {
+                originalVideoSecondaryInfoRenderer.attributedDescription = unlockedVideoSecondaryInfoRenderer.attributedDescription;
+            }
         }
 
         return;
@@ -85,17 +86,17 @@ function mergeNextResponse(originalNextResponse, unlockedNextResponse) {
         (x) => x.itemSectionRenderer?.targetId === 'watch-next-feed',
     );
 
-    if (unlockedWatchNextFeed) originalNextResponse.contents.singleColumnWatchNextResults.results.results.contents.push(unlockedWatchNextFeed);
+    if (unlockedWatchNextFeed) originalNextResponse.contents?.singleColumnWatchNextResults?.results?.results?.contents?.push(unlockedWatchNextFeed);
 
     // Transfer video description to original response
     const originalStructuredDescriptionContentRenderer = originalNextResponse.engagementPanels
-        .find((x) => x.engagementPanelSectionListRenderer)
-        .engagementPanelSectionListRenderer.content.structuredDescriptionContentRenderer.items.find((x) => x.expandableVideoDescriptionBodyRenderer);
+        ?.find((x) => x.engagementPanelSectionListRenderer)
+        ?.engagementPanelSectionListRenderer?.content?.structuredDescriptionContentRenderer?.items?.find((x) => x.expandableVideoDescriptionBodyRenderer);
     const unlockedStructuredDescriptionContentRenderer = unlockedNextResponse.engagementPanels
-        .find((x) => x.engagementPanelSectionListRenderer)
-        .engagementPanelSectionListRenderer.content.structuredDescriptionContentRenderer.items.find((x) => x.expandableVideoDescriptionBodyRenderer);
+        ?.find((x) => x.engagementPanelSectionListRenderer)
+        ?.engagementPanelSectionListRenderer?.content?.structuredDescriptionContentRenderer?.items?.find((x) => x.expandableVideoDescriptionBodyRenderer);
 
-    if (unlockedStructuredDescriptionContentRenderer.expandableVideoDescriptionBodyRenderer) {
+    if (originalStructuredDescriptionContentRenderer && unlockedStructuredDescriptionContentRenderer?.expandableVideoDescriptionBodyRenderer) {
         originalStructuredDescriptionContentRenderer.expandableVideoDescriptionBodyRenderer = unlockedStructuredDescriptionContentRenderer.expandableVideoDescriptionBodyRenderer;
     }
 }
@@ -141,6 +142,7 @@ export function isWatchNextObject(ytData) {
 }
 
 export function isWatchNextSidebarEmpty(ytData) {
+    if (!ytData) return true;
     const response = ytData.response ?? ytData;
 
     if (isDesktop) {

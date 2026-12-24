@@ -31,8 +31,8 @@ export function unlockResponse(playerResponse) {
         return;
     }
 
-    const videoId = playerResponse.videoDetails?.videoId || getYtcfgValue('PLAYER_VARS').video_id;
-    const reason = playerResponse.playabilityStatus?.status || playerResponse.previewPlayabilityStatus?.status;
+    const videoId = playerResponse.videoDetails?.videoId || getYtcfgValue('PLAYER_VARS')?.video_id;
+    const reason = playerResponse.playabilityStatus?.status || playerResponse.previewPlayabilityStatus?.status || '';
 
     if (!config.SKIP_CONTENT_WARNINGS && reason.includes('CHECK_REQUIRED')) {
         logger.info(`SKIP_CONTENT_WARNINGS disabled and ${reason} status detected.`);
@@ -45,9 +45,9 @@ export function unlockResponse(playerResponse) {
     const unlockedPlayerResponse = getUnlockedPlayerResponse(videoId, reason);
 
     // check if the unlocked response isn't playable
-    if (!VALID_PLAYABILITY_STATUSES.includes(unlockedPlayerResponse.playabilityStatus?.status)) {
+    if (!unlockedPlayerResponse || !VALID_PLAYABILITY_STATUSES.includes(unlockedPlayerResponse.playabilityStatus?.status)) {
         Toast.show(`${messagesMap.fail} (PlayabilityError)`, 10);
-        throw new Error(`Player Unlock Failed, playabilityStatus: ${unlockedPlayerResponse.playabilityStatus?.status}`);
+        throw new Error(`Player Unlock Failed, playabilityStatus: ${unlockedPlayerResponse?.playabilityStatus?.status}`);
     }
 
     // Overwrite the embedded (preview) playabilityStatus with the unlocked one
@@ -80,7 +80,11 @@ function getUnlockedPlayerResponse(videoId, reason) {
         logger.info(`Trying Player Unlock Method ${strategy.name}`);
 
         try {
-            unlockedPlayerResponse = strategy.endpoint.getPlayer(strategy.payload, strategy.requiresAuth || strategy.optionalAuth);
+            unlockedPlayerResponse = strategy.endpoint.getPlayer(
+                strategy.payload,
+                strategy.requiresAuth || strategy.optionalAuth,
+                strategy.usePoToken,
+            );
         } catch (err) {
             logger.error(`Player unlock Method "${strategy.name}" failed with exception:`, err);
         }
@@ -152,10 +156,10 @@ function getCurrentVideoStartTime(currentVideoId) {
 
 function getUnlockStrategies(videoId, reason) {
     const clientName = getYtcfgValue('INNERTUBE_CLIENT_NAME') || 'WEB';
-    const clientVersion = getYtcfgValue('INNERTUBE_CLIENT_VERSION') || '2.20220203.04.00';
+    const clientVersion = getYtcfgValue('INNERTUBE_CLIENT_VERSION') || '2.20250312.01.00';
     const signatureTimestamp = getSignatureTimestamp();
     const startTimeSecs = getCurrentVideoStartTime(videoId);
-    const hl = getYtcfgValue('HL');
+    const hl = getYtcfgValue('HL') || 'en';
 
     return [
         /**
@@ -166,6 +170,7 @@ function getUnlockStrategies(videoId, reason) {
             name: 'Content Warning Bypass',
             skip: !reason || !reason.includes('CHECK_REQUIRED'),
             optionalAuth: true,
+            usePoToken: true,
             payload: {
                 context: {
                     client: {
@@ -187,9 +192,90 @@ function getUnlockStrategies(videoId, reason) {
             endpoint: innertube,
         },
         /**
+         * Android VR client bypasses age gates and PO token checks on many videos
+         * and returns direct stream URLs without signatureCipher
+         */
+        {
+            name: 'Android VR',
+            requiresAuth: false,
+            payload: {
+                context: {
+                    client: {
+                        clientName: 'ANDROID_VR',
+                        clientVersion: '1.60.19',
+                        deviceMake: 'Oculus',
+                        deviceModel: 'Quest 3',
+                        osName: 'Android',
+                        osVersion: '12L',
+                        androidSdkVersion: 32,
+                        hl,
+                    },
+                },
+                videoId,
+                startTimeSecs,
+                racyCheckOk: true,
+                contentCheckOk: true,
+            },
+            endpoint: innertube,
+        },
+        /**
+         * Web Embedded Player client for embeddable videos
+         */
+        {
+            name: 'Web Embedded Player',
+            requiresAuth: false,
+            usePoToken: true,
+            payload: {
+                context: {
+                    client: {
+                        clientName: 'WEB_EMBEDDED_PLAYER',
+                        clientVersion: '1.20250312.01.00',
+                        hl,
+                    },
+                    thirdParty: {
+                        embedUrl: 'https://www.youtube.com/',
+                    },
+                },
+                playbackContext: {
+                    contentPlaybackContext: {
+                        signatureTimestamp,
+                    },
+                },
+                videoId,
+                startTimeSecs,
+                racyCheckOk: true,
+                contentCheckOk: true,
+            },
+            endpoint: innertube,
+        },
+        /**
+         * TVHTML5 client fallback
+         */
+        {
+            name: 'TVHTML5',
+            requiresAuth: false,
+            payload: {
+                context: {
+                    client: {
+                        clientName: 'TVHTML5',
+                        clientVersion: '7.20250312.16.00',
+                        hl,
+                    },
+                },
+                playbackContext: {
+                    contentPlaybackContext: {
+                        signatureTimestamp,
+                    },
+                },
+                videoId,
+                startTimeSecs,
+                racyCheckOk: true,
+                contentCheckOk: true,
+            },
+            endpoint: innertube,
+        },
+        /**
          * Retrieve the video info by using the TVHTML5 Embedded client
-         * This client has no age restrictions in place (2022-03-28)
-         * See https://github.com/zerodytrash/YouTube-Internal-Clients
          */
         {
             name: 'TV Embedded Player',
@@ -221,16 +307,16 @@ function getUnlockStrategies(videoId, reason) {
         /**
          * Retrieve the video info by using the WEB_CREATOR client in combination with user authentication
          * Requires that the user is logged in. Can bypass the tightened age verification in the EU.
-         * See https://github.com/yt-dlp/yt-dlp/pull/600
          */
         {
             name: 'Creator + Auth',
             requiresAuth: true,
+            usePoToken: true,
             payload: {
                 context: {
                     client: {
                         clientName: 'WEB_CREATOR',
-                        clientVersion: '1.20210909.07.00',
+                        clientVersion: '1.20250312.01.00',
                         hl,
                     },
                 },

@@ -45,9 +45,26 @@ export function getYtcfgValue(name) {
     return window.ytcfg?.get(name);
 }
 
+export function getVisitorData() {
+    return getYtcfgValue('VISITOR_DATA') || getYtcfgValue('INNERTUBE_CONTEXT')?.client?.visitorData;
+}
+
+let capturedPoToken = null;
+
+export function setCapturedPoToken(token) {
+    if (typeof token === 'string' && token.length > 0) {
+        capturedPoToken = token;
+    }
+}
+
+export function getCapturedPoToken() {
+    return capturedPoToken;
+}
+
 export function getSignatureTimestamp() {
     return (
         getYtcfgValue('STS')
+        || window.ytplayer?.config?.args?.sts
         || (() => {
             // STS is missing on embedded player. Retrieve from player base script as fallback...
             const playerBaseJsPath = document.querySelector('script[src*="/base.js"]')?.src;
@@ -58,7 +75,8 @@ export function getSignatureTimestamp() {
             xmlhttp.open('GET', playerBaseJsPath, false);
             xmlhttp.send(null);
 
-            return parseInt(xmlhttp.responseText.match(/signatureTimestamp:([0-9]*)/)[1]);
+            const match = xmlhttp.responseText.match(/signatureTimestamp:([0-9]*)/);
+            return match ? parseInt(match[1]) : undefined;
         })()
     );
 }
